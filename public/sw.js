@@ -1,5 +1,5 @@
-// Increment with every delivered change; keep index.html's badge in sync.
-const VERSION = 'V52';
+// Advance the shell cache when a reading page or its assets change.
+const VERSION = 'V62';
 const PREFIX = `hafizassist-shell:${self.registration.scope}:`;
 // Numbering restarted at the user's request. Keep this cache series distinct
 // from the original V1 so an old open tab cannot receive a mixed app shell.
@@ -14,7 +14,10 @@ const FILES = [
   'vendor/sherpa-onnx-asr.js', 'vendor/sherpa-onnx-wasm-main-asr.js',
   'vendor/sherpa-onnx-wasm-main-asr.wasm',
 ].map(url);
-const fileSet = new Set(FILES);
+const QURANLAB_FILES = ['src/quranlab-client.js', 'src/quranlab-preview.js', 'src/quranlab-preview.css',
+  'src/quranlab-recognizer.js', 'src/quranlab-tracking.js', 'src/quranlab-feedback.js',
+  'src/quranlab-feedback-worker.js', 'src/quranlab-rules.js', 'data/quranlab-rules.json'].map(url);
+const fileSet = new Set([...FILES, ...QURANLAB_FILES]);
 
 function navigationResponse(response) {
   // Static hosts can redirect /index.html to /. A followed-redirect response
@@ -61,6 +64,22 @@ self.addEventListener('fetch', event => {
   if (isHome && [url('recite/'), url('recite')].includes(path)) {
     // Keep relative app URLs rooted correctly, including during offline visits.
     event.respondWith(Response.redirect(url(''), 302));
+    return;
+  }
+  // Preview scripts with an explicit version must keep it through Cache Storage.
+  if (QURANLAB_FILES.includes(path) && requested.searchParams.has('v')) {
+    event.respondWith((async () => {
+      const cache = await caches.open(SHELL).catch(() => null);
+      try {
+        const response = await fetch(request, { cache: 'no-cache' });
+        if (response.ok && cache) await cache.put(request, response.clone()).catch(() => {});
+        return response;
+      } catch (error) {
+        const saved = await cache?.match(request);
+        if (saved) return saved;
+        throw error;
+      }
+    })());
     return;
   }
   const key = isHome ? url('index.html') : isMobile ? url('mobile.html') : isBook ? url('test.html') : isQua ? url('test2.html') : path;

@@ -162,7 +162,7 @@ export function createWordInfo(getInfo) {
         title.setAttribute('aria-label', 'Expected word: ' + word.accessible);
         const possibleSkip = detail?.recoveryWord && !detail?.heard;
         const vowelReview = detail?.kind === 'vowel-substitution';
-        tip.append(field('Issue', vowelReview ? 'Possible vowel mistake (experimental).' : possibleSkip
+        if (detail?.kind !== 'quranlab-calibrated') tip.append(field('Issue', vowelReview ? 'Possible vowel mistake (experimental).' : possibleSkip
           ? 'Possible skipped word. Tracking matched a later word.'
           : 'Couldn’t confidently match this word.'));
         if (vowelReview) {
@@ -176,10 +176,39 @@ export function createWordInfo(getInfo) {
               tip.append(field('Expected sound', change.expectedPhoneme, true), field('Recognized sound', change.detectedPhoneme, true));
           }
         }
+        if (detail?.kind === 'quranlab-calibrated') {
+          const labels = { vowel_sub: 'Vowel sound', vowel_del: 'Missing vowel sound', vowel_ins: 'Extra vowel sound',
+            short_to_long: 'Short vowel heard long', long_to_short: 'Long vowel heard short',
+            cons_sub: 'Letter sound', cons_del: 'Missing letter sound', madd: 'Madd timing',
+            qalqalah: 'Qalqalah', gemination: 'Shadda', word: 'Word sound' };
+          const section = document.createElement('section'); section.className = 'word-info-calibrated';
+          for (const flag of detail.calibrated || []) {
+            section.append(textElement('strong', (labels[flag.kind] || flag.kind) + ' · Calibrated suggestion'));
+            if (flag.expectedSounds) section.append(field('Expected sounds', flag.expectedSounds));
+            if (flag.heardSounds) section.append(field('Heard instead', flag.heardSounds));
+            if (flag.kind === 'madd') section.append(field('Estimated counts', flag.count + ' · Reference ' + flag.expectedCounts.join(' / ')));
+            if (flag.citation) {
+              section.append(textElement('p', 'Where the books state this rule'));
+              section.append(textElement('p', flag.citation.name_en || flag.citation.name_ar));
+              const row = flag.citation.row;
+              if (row) {
+                const source = [row.work, row.edition, row.volume, row.page, row.bayt].filter(Boolean).join(' · ');
+                if (source) section.append(textElement('p', source));
+                if (row.url?.startsWith('https://')) {
+                  const link = textElement('a', flag.citation.statusLabel);
+                  link.href = row.url; link.target = '_blank'; link.rel = 'noopener';
+                  section.append(link);
+                }
+              }
+            }
+          }
+          section.append(textElement('p', 'Automatic feedback can be wrong.', 'word-info-note'));
+          tip.append(section);
+        }
         if (detail?.heard) {
           tip.append(field('Recognized sounds nearby', detail.heard, true));
           if (!bookLayout) tip.append(textElement('p', 'This fragment may cover more than one word; it is not a confirmed transcription of what you said for this word.', 'word-info-note'));
-        } else tip.append(field('Heard', 'No reliable sound fragment was isolated for this word.'));
+        } else if (detail?.kind !== 'quranlab-calibrated') tip.append(field('Heard', 'No reliable sound fragment was isolated for this word.'));
         if (detail?.recoveryWord) tip.append(field('Tracking resumed at', detail.recoveryWord, true, recoveryDisplay));
         if (!bookLayout) tip.append(textElement('p', 'Recognition can be wrong. This flag does not confirm a specific pronunciation or Tajweed mistake.', 'word-info-note'));
         const details = document.createElement('details');

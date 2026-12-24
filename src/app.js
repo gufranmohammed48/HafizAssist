@@ -20,6 +20,20 @@ const juzNames = ['الأول', 'الثاني', 'الثالث', 'الرابع', 
   'السابع والعشرون', 'الثامن والعشرون', 'التاسع والعشرون', 'الثلاثون'];
 const bookView = document.body.classList.contains('book-view');
 const mobileView = document.documentElement.dataset.layout === 'mobile';
+const quranLabV4 = document.documentElement.dataset.quranlabV4 === 'enabled';
+let quranLabPreview, workerEngine = '', v4Generation = 0;
+// Import the official SDK path only in the V4 test document. Production pages
+// never initialize the new model, create its iframe, or use its feedback.
+const quranLabModules = quranLabV4 ? Promise.all([
+  import('./quranlab-preview.js'), import('./quranlab-recognizer.js'),
+]).then(([preview, recognizer]) => {
+  quranLabPreview = preview.createQuranLabPreview();
+  document.querySelector('.correct-count').lastChild.textContent = ' Followed';
+  document.querySelector('.mistake-count').lastChild.textContent = ' Suggestions';
+  document.querySelector('.accuracy-count').hidden = true;
+  document.querySelector('.correct-count').title = 'Words followed by live tracking; this is not a correctness score.';
+  return recognizer;
+}) : null;
 const interruptControls = document.documentElement.dataset.controlInterrupt === 'enabled';
 const teacherRetryEnabled = document.documentElement.dataset.teacherRetry === 'word';
 const teacherRetry = createTeacherRetry(teacherRetryEnabled);
@@ -32,8 +46,8 @@ let segmentCarry = '';
 let alignmentAnchor = null;
 let pageBoundary = null;
 let reviewDetails = [], completedMatched = 0, completedReview = 0, completedPages = 0, firstPracticePage = 1;
-const maddEnabled = document.documentElement.dataset.maddTiming === 'experimental';
-const tajweedReviewEnabled = document.documentElement.dataset.tajweedReview === 'experimental';
+const maddEnabled = !quranLabV4 && document.documentElement.dataset.maddTiming === 'experimental';
+const tajweedReviewEnabled = !quranLabV4 && document.documentElement.dataset.tajweedReview === 'experimental';
 const tajweedColors = createTajweedColors(document.documentElement.dataset.tajweedColors === 'preview');
 const tajweedLog = tajweedReviewEnabled ? createTajweedLog() : null;
 const madd = createMaddMonitor(maddEnabled, {
@@ -137,6 +151,7 @@ const teacher = createTeacherMode({
     committed = [...states]; segmentCarry = ''; alignmentAnchor = null; pageBoundary = null;
     lastTranscript = ''; teacherTranscript = ''; lastFollowedAyah = null;
     savedThisRun = false;
+    if (quranLabV4 && workerEngine === 'v4') worker?.postMessage({ type: 'rebase', sessionId });
     debug.log('teacher-retry', { page: currentPage, target: debugWord(cursor), frontier: teacherRetry.pending.frontier });
     paint(); followWord(true);
     return true;
@@ -367,7 +382,7 @@ function paint() {
     elements[i].className = `word ${state} ${i === cursor ? 'next' : ''} ${concealed ? 'concealed' : ''}`;
     const action = bookView ? 'Click to hear this word.' : 'Select to resume here.';
     elements[i].setAttribute('aria-label', concealed ? `Hidden word ${words[i].position + 1}, ayah ${words[i].ayah}. ${action}` : `${words[i].accessible} — ${state === 'review' ? 'needs review' : state || 'upcoming'}. ${action}`);
-    if (state === 'matched') matched++;
+    if (state === 'matched' || quranLabV4 && ['followed', 'checked'].includes(state)) matched++;
     if (state === 'review') review++;
   }
   const percentage = words.length ? Math.round((matched + review) / words.length * 100) : 0;
@@ -386,7 +401,7 @@ function paint() {
   }
   lastFollowedAyah = currentPosition;
   teacher.refresh();
-  if (tajweedReviewEnabled) wordInfo.refresh();
+  if (tajweedReviewEnabled || quranLabV4) wordInfo.refresh();
   notifyAccountProgress({ meaningful: ['recording', 'stopping'].includes(phase) && !voiceSearch });
 }
 
@@ -550,6 +565,7 @@ function appendWord(row, word, text) {
 }
 
 function renderPassage(continuing = false) {
+  v4Generation++;
   teacherRetry.clear();
   teacher.cancel({ reset: !continuing, preserveCorrection: continuing });
   wordInfo.hide();
@@ -727,6 +743,7 @@ function fontLayoutReady() {
 document.fonts.ready.then(fontLayoutReady);
 document.fonts.addEventListener('loadingdone', fontLayoutReady);
 function resetSession() {
+  v4Generation++;
   teacherRetry.clear();
   teacher.cancel({ reset: true });
   madd.clear();
@@ -815,12 +832,23 @@ function saveSession() {
   renderHistory();
 }
 
-function createWorker() {
+async function createWorker() {
+  const desired = quranLabV4 && !voiceSearch ? 'v4' : 'v3';
+  worker?.terminate(); worker = null; engineReady = false; workerEngine = desired;
+  if (desired === 'v4') {
+    const { createQuranLabRecognizer } = await quranLabModules;
+    worker = createQuranLabRecognizer({ preview: quranLabPreview,
+      getPassage: () => ({ page: currentPage, words: words.slice(), cursor, generation: v4Generation }),
+      getQuiet: () => ({ quietForMs: Math.max(0, Date.now() - teacherActivity.speechAt),
+        voiced: teacherActivity.diagnostic.voiced || teacherActivity.diagnostic.periodicVoice }),
+    });
+  } else {
   const workerUrl = new URL('../recognizer-worker.js', import.meta.url);
   // Identify this loaded app, not a separately fetched server version. This
   // also avoids reusing an HTTP-cached pre-timing worker on local reloads.
   workerUrl.searchParams.set('app', document.querySelector('.app-version').textContent.trim());
   worker = new Worker(workerUrl);
+  }
   worker.onerror = () => failEngine('The speech worker could not start. Reload the page using localhost or HTTPS.');
   worker.onmessage = ({ data }) => {
     if (data.type === 'progress') { status(data.message); $('download').value = data.value; return; }
@@ -836,6 +864,8 @@ function createWorker() {
       return;
     }
     if (data.sessionId !== sessionId) return;
+    if (data.type === 'v4-follow') { handleV4Follow(data); return; }
+    if (data.type === 'v4-review') { handleV4Review(data); return; }
     if (data.type === 'started') {
       // Restarting the mic after an interrupted correction supplies fresh
       // audio too. A Teacher gate releases its own hold when the job settles.
@@ -878,6 +908,70 @@ function createWorker() {
     if (data.type === 'finished') { finishResolve?.(); finishResolve = null; }
   };
 }
+function handleV4Follow(data) {
+  if (data.page !== currentPage || teacherRetry.pending?.awaitingReference ||
+      !['recording', 'stopping'].includes(phase)) return;
+  lastRecognitionAt = Date.now();
+  if (data.decoded.text !== teacherTranscript && data.quietMs < 640 && !data.decoded.isFinal)
+    teacherActivity.noteRecognition();
+  teacherTranscript = data.decoded.text; lastTranscript = data.decoded.text;
+  const before = cursor;
+  for (const index of data.followed) {
+    if (!words[index]) continue;
+    // Neutral live highlight: it means "followed", never "correct".
+    if (!states[index]) states[index] = 'followed';
+  }
+  cursor = Math.max(cursor, data.cursor);
+  if (teacherRetry.pending && data.followed.includes(teacherRetry.pending.index)) {
+    // Release a replay retry on place tracking alone. No new correctness mark
+    // or grading comes from this control-flow acknowledgment.
+    const retry = teacherRetry.accept({ index: teacherRetry.pending.index, state: 'matched' }, currentPage, cursor);
+    if (retry.accepted) {
+      cursor = retry.nextCursor;
+      teacher.completeRetry(teacherWord(words[retry.target.index]), currentPage);
+      worker.postMessage({ type: 'rebase', sessionId });
+    }
+  }
+  if (cursor > before) { lastAdvanceAt = Date.now(); savedThisRun = false; }
+  committed = [...states]; segmentStart = cursor;
+  paint();
+  if (cursor >= words.length && phase === 'recording' && !teacherRetry.pending && !teacher.correctionPending) {
+    completedMatched += states.filter(state => ['followed', 'checked'].includes(state)).length;
+    completedReview += states.filter(state => state === 'review').length;
+    completedPages++;
+    currentPage = currentPage === 604 ? 1 : currentPage + 1;
+    teacher.continuePage(currentPage); renderPassage(true);
+    worker.postMessage({ type: 'passage', sessionId });
+  }
+}
+
+function handleV4Review(data) {
+  if (data.page !== currentPage || data.generation !== v4Generation) return;
+  const sameAyah = word => word.surah === data.start.surah && word.ayah === data.start.ayah &&
+    Boolean(word.bismillah) === data.start.bismillah;
+  for (let index = 0; index < words.length; index++) {
+    if (sameAyah(words[index]) && states[index] === 'followed') states[index] = 'checked';
+  }
+  const reviews = [];
+  for (const flag of data.flags) {
+    const index = words.findIndex(word => sameAyah(word) && word.position === flag.position);
+    if (index < 0) continue;
+    const previous = reviewDetails[index]?.calibrated || [];
+    states[index] = 'review';
+    reviewDetails[index] = { kind: 'quranlab-calibrated', reason: flag.kind,
+      calibrated: [...previous, flag], calibration: data.calibration, context: data.context };
+    reviews.push({ index, state: 'review', word: teacherWord(words[index]) });
+  }
+  committed = [...states];
+  if (reviews.length && phase === 'recording' && teacher.enabled && !teacherGate) {
+    const first = reviews[0];
+    teacherRetry.begin(words, words[first.index], currentPage, cursor, { awaitingReference: true });
+    cursor = first.index; segmentStart = cursor;
+    teacher.observe(reviews, currentPage);
+  }
+  paint();
+}
+
 function commitRecognitionResult(result, data) {
   const saved = teacherRetryEnabled ? preserveReview(states[result.index], reviewDetails[result.index], result) : result;
   states[result.index] = saved.state; reviewDetails[result.index] = saved.detail;
@@ -1033,8 +1127,9 @@ function handleRecognition(data) {
   }
 }
 
-function loadEngine(file) {
-  if (!worker) createWorker();
+async function loadEngine(file) {
+  const desired = quranLabV4 && !voiceSearch ? 'v4' : 'v3';
+  if (!worker || workerEngine !== desired) await createWorker();
   phase = 'loading'; $('download').hidden = false; $('download').value = 0; $('model-picker').hidden = true; controls();
   return new Promise((resolve, reject) => {
     engineResolve = error => error ? reject(error) : resolve();
@@ -1071,7 +1166,7 @@ async function failEngine(message) {
   await releaseAudio();
   if (interrupted) showMicNotice(message);
   engineResolve?.(new Error(message)); engineResolve = null;
-  phase = 'idle'; $('download').hidden = true; $('model-picker').hidden = false;
+  phase = 'idle'; $('download').hidden = true; $('model-picker').hidden = quranLabV4 && !voiceSearch;
   status(message, true); controls();
 }
 
@@ -1087,7 +1182,7 @@ function animateLevel() {
 }
 
 async function startRecording(file, preparedContext) {
-  if (phase !== 'idle' || stopPromise || teacher.busy || pendingControlActions || swipeTurnPending) {
+  if (phase !== 'idle' || stopPromise || teacher.busy || pendingControlActions || swipeTurnPending || quranLabPreview?.busy) {
     void preparedContext?.close().catch(() => {});
     return;
   }
@@ -1106,7 +1201,7 @@ async function startRecording(file, preparedContext) {
     context = preparedContext || new AudioContext();
     await context.resume();
     // Resume from the original click, then await initialization in this same flow.
-    if (!engineReady) await loadEngine(file);
+    if (!engineReady || workerEngine !== (quranLabV4 && !voiceSearch ? 'v4' : 'v3')) await loadEngine(file);
     phase = 'starting'; controls(); status('Allow microphone access to begin.');
     const request = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     let abandoned = false;
@@ -1198,7 +1293,7 @@ async function stopRecording(reason = '', { search = true } = {}) {
       await releaseAudio();
       if (reason) showMicNotice(reason);
       if (worker) await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { finishResolve = null; reject(new Error('Finishing recognition timed out. Your microphone is off. Please reload.')); }, 20000);
+        const timer = setTimeout(() => { finishResolve = null; reject(new Error('Finishing recognition timed out. Your microphone is off. Please reload.')); }, workerEngine === 'v4' ? 180000 : 20000);
         finishResolve = error => { clearTimeout(timer); error ? reject(error) : resolve(); };
         worker.postMessage({ type: 'finish', sessionId });
       });

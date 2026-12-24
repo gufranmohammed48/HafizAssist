@@ -1,0 +1,17 @@
+/* Test page only. Disclosure interaction adapted to vanilla HTML from
+   https://21st.dev/@cnippet-dev/components/cnippet-collapsible */
+.quranlab-preview { margin-block: 1rem; border: 1px solid var(--border, #365447); border-radius: 12px; padding: 12px 14px; font: 400 .875rem/1.55 system-ui, sans-serif; overflow-wrap: anywhere; }
+.quranlab-preview summary { cursor: pointer; font-weight: 600; min-height: 32px; }
+.quranlab-preview summary::marker { color: var(--accent, #81b99e); }
+.quranlab-preview p { margin: .65em 0; }
+.quranlab-preview output { display: block; padding-block: .4rem; }
+.quranlab-preview [lang="ar"] { font-family: BookQuran, serif; }
+.quranlab-preview pre { white-space: pre-wrap; max-height: 18rem; overflow: auto; font-size: 12px; }
+.quranlab-preview button { min-height: 44px; margin: .3rem .5rem .3rem 0; }
+.quranlab-preview > div { animation: quranlab-reveal 220ms ease-out; }
+html[data-quranlab-v4="enabled"] .word.followed { color: var(--ink); background: color-mix(in srgb, var(--accent, #81b99e) 12%, transparent); }
+html[data-quranlab-v4="enabled"] .word.checked { color: var(--accent, #81b99e); }
+.word-info-calibrated { border-top: 1px solid var(--border, #365447); padding-top: .65rem; margin-top: .65rem; }
+.word-info-calibrated p { margin: .4rem 0; }
+@keyframes quranlab-reveal { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .quranlab-preview > div { animation: none; } }

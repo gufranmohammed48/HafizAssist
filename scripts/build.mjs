@@ -1,6 +1,7 @@
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
+import { quranLabConfig } from './quranlab-config.mjs';
 const root = resolve(import.meta.dirname, '..');
 const out = resolve(root, 'dist');
 const modelConfig = JSON.parse(await readFile(resolve(root, 'public/model-config.json'), 'utf8'));
@@ -11,6 +12,9 @@ if (configuredUrl) {
 }
 const configText = JSON.stringify({ modelUrl: configuredUrl }, null, 2) + '\n';
 await mkdir(out, { recursive: true });
+// Only test.html reads this origin-restricted public app key. The source never
+// contains it; configure QURANLAB_KEY in the production build environment.
+await writeFile(resolve(out, 'quranlab-config.json'), JSON.stringify(await quranLabConfig(root, 'production')) + '\n');
 await cp(resolve(root, 'public'), out, { recursive: true, filter: (path) => !path.endsWith('.onnx') });
 await cp(resolve(root, 'src'), resolve(out, 'src'), { recursive: true });
 await cp(resolve(root, 'index.html'), resolve(out, 'index.html'));

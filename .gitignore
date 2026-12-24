@@ -3,3 +3,7 @@ dist/
 public/models/*.onnx
 *.log
 .DS_Store
+.agents/skills/quranlab-sdk/quranlab-sdk.checked
+.env.local
+.env.development.local
+.env.production.local
